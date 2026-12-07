@@ -58,13 +58,12 @@ QString freeName(const QString &folder, const QString &fileName, bool isDir, con
     }
 }
 
-} // namespace
-
-QMimeData *makeMimeData(const QStringList &paths, bool cut)
+QMimeData *makeFileMimeData(const QStringList &paths, quint32 effect)
 {
     auto *mime = new QMimeData;
     QList<QUrl> urls;
     QStringList nativePaths;
+    const bool cut = effect == DropEffectMove;
     QByteArray gnome = cut ? QByteArrayLiteral("cut") : QByteArrayLiteral("copy");
     for (const QString &path : paths) {
         const QUrl url = QUrl::fromLocalFile(path);
@@ -75,7 +74,6 @@ QMimeData *makeMimeData(const QStringList &paths, bool cut)
     mime->setUrls(urls);
     mime->setText(nativePaths.join(QLatin1Char('\n')));
 
-    const quint32 effect = cut ? DropEffectMove : (DropEffectCopy | DropEffectLink);
     QByteArray effectBytes(4, '\0');
     for (int i = 0; i < 4; ++i) {
         effectBytes[i] = char((effect >> (8 * i)) & 0xff); // little-endian DWORD
@@ -88,6 +86,18 @@ QMimeData *makeMimeData(const QStringList &paths, bool cut)
     }
 #endif
     return mime;
+}
+
+} // namespace
+
+QMimeData *makeMimeData(const QStringList &paths, bool cut)
+{
+    return makeFileMimeData(paths, cut ? DropEffectMove : (DropEffectCopy | DropEffectLink));
+}
+
+QMimeData *makeDragMimeData(const QStringList &paths)
+{
+    return makeFileMimeData(paths, DropEffectCopy);
 }
 
 bool readMimeData(const QMimeData *mime, QStringList *paths, bool *cut)

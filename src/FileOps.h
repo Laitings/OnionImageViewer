@@ -17,6 +17,9 @@ namespace FileOps {
 // it is marked as a move (Explorer's "Preferred DropEffect").
 QMimeData *makeMimeData(const QStringList &paths, bool cut);
 
+// File data for a copy-only drag. Give the Windows Shell a single preferred drop effect.
+QMimeData *makeDragMimeData(const QStringList &paths);
+
 // The local files and folders on the clipboard, and whether they were cut (to be moved).
 // False when there are none.
 bool readMimeData(const QMimeData *mime, QStringList *paths, bool *cut);

@@ -278,7 +278,7 @@ protected:
         }
 
         auto *drag = new QDrag(this);
-        drag->setMimeData(FileOps::makeMimeData(paths, false));
+        drag->setMimeData(FileOps::makeDragMimeData(paths));
         drag->exec(Qt::CopyAction, Qt::CopyAction);
     }
 };
