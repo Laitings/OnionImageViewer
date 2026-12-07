@@ -11,7 +11,14 @@
 #include <QUrl>
 
 #ifdef Q_OS_WIN
+#include <QGuiApplication>
+#include <QWindowsMimeConverter>
+
+#include <cstring>
+
 #include <windows.h>
+#include <ole2.h>
+#include <shlobj.h>
 #endif
 
 namespace FileOps {
@@ -28,6 +35,59 @@ const QString KdeCutMime = QStringLiteral("application/x-kde-cutselection");
 constexpr quint32 DropEffectCopy = 1;
 constexpr quint32 DropEffectMove = 2;
 constexpr quint32 DropEffectLink = 4;
+
+#ifdef Q_OS_WIN
+const QString FileDropMime = QStringLiteral("application/x-onion-file-drop");
+
+// Qt also advertises local file URLs as internet links. Publish only the native file
+// list so a browser upload target sees the same kind of drag as it gets from Explorer.
+class FileDropMimeConverter final : public QWindowsMimeConverter
+{
+public:
+    bool canConvertFromMime(const FORMATETC &format, const QMimeData *mime) const override
+    {
+        return format.cfFormat == CF_HDROP && (format.tymed & TYMED_HGLOBAL)
+            && mime->hasFormat(FileDropMime);
+    }
+
+    bool convertFromMime(const FORMATETC &format, const QMimeData *mime, STGMEDIUM *medium) const override
+    {
+        if (!canConvertFromMime(format, mime)) {
+            return false;
+        }
+
+        const QByteArray bytes = mime->data(FileDropMime);
+        const auto size = static_cast<SIZE_T>(bytes.size());
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
+        if (!memory) {
+            return false;
+        }
+        void *buffer = GlobalLock(memory);
+        if (!buffer) {
+            GlobalFree(memory);
+            return false;
+        }
+        std::memcpy(buffer, bytes.constData(), size);
+        GlobalUnlock(memory);
+        medium->tymed = TYMED_HGLOBAL;
+        medium->hGlobal = memory;
+        medium->pUnkForRelease = nullptr;
+        return true;
+    }
+
+    QList<FORMATETC> formatsForMime(const QString &mimeType, const QMimeData *) const override
+    {
+        if (mimeType == FileDropMime) {
+            return {{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}};
+        }
+        return {};
+    }
+
+    bool canConvertToMime(const QString &, IDataObject *) const override { return false; }
+    QVariant convertToMime(const QString &, IDataObject *, QMetaType) const override { return {}; }
+    QString mimeForFormat(const FORMATETC &) const override { return {}; }
+};
+#endif
 
 const QDir::Filters AllEntries = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System;
 
@@ -58,13 +118,21 @@ QString freeName(const QString &folder, const QString &fileName, bool isDir, con
     }
 }
 
-} // namespace
+void setPreferredDropEffect(QMimeData &mime, quint32 effect)
+{
+    QByteArray effectBytes(4, '\0');
+    for (int i = 0; i < 4; ++i) {
+        effectBytes[i] = char((effect >> (8 * i)) & 0xff); // little-endian DWORD
+    }
+    mime.setData(DropEffectMime, effectBytes);
+}
 
-QMimeData *makeMimeData(const QStringList &paths, bool cut)
+QMimeData *makeFileMimeData(const QStringList &paths, quint32 effect)
 {
     auto *mime = new QMimeData;
     QList<QUrl> urls;
     QStringList nativePaths;
+    const bool cut = effect == DropEffectMove;
     QByteArray gnome = cut ? QByteArrayLiteral("cut") : QByteArrayLiteral("copy");
     for (const QString &path : paths) {
         const QUrl url = QUrl::fromLocalFile(path);
@@ -75,12 +143,7 @@ QMimeData *makeMimeData(const QStringList &paths, bool cut)
     mime->setUrls(urls);
     mime->setText(nativePaths.join(QLatin1Char('\n')));
 
-    const quint32 effect = cut ? DropEffectMove : (DropEffectCopy | DropEffectLink);
-    QByteArray effectBytes(4, '\0');
-    for (int i = 0; i < 4; ++i) {
-        effectBytes[i] = char((effect >> (8 * i)) & 0xff); // little-endian DWORD
-    }
-    mime->setData(DropEffectMime, effectBytes);
+    setPreferredDropEffect(*mime, effect);
 #ifndef Q_OS_WIN
     mime->setData(GnomeMime, gnome);
     if (cut) {
@@ -88,6 +151,46 @@ QMimeData *makeMimeData(const QStringList &paths, bool cut)
     }
 #endif
     return mime;
+}
+
+} // namespace
+
+QMimeData *makeMimeData(const QStringList &paths, bool cut)
+{
+    return makeFileMimeData(paths, cut ? DropEffectMove : (DropEffectCopy | DropEffectLink));
+}
+
+QMimeData *makeDragMimeData(const QStringList &paths)
+{
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() != QStringLiteral("windows")) {
+        return makeFileMimeData(paths, DropEffectCopy);
+    }
+
+    // The converter registers with Qt and is cleaned up when the application shuts down.
+    static const auto *const converter = new FileDropMimeConverter;
+    Q_UNUSED(converter);
+
+    QString fileNames;
+    for (const QString &path : paths) {
+        fileNames += QDir::toNativeSeparators(path);
+        fileNames += QChar(u'\0');
+    }
+    // DROPFILES is followed by null-terminated UTF-16 paths and one final null.
+    fileNames += QChar(u'\0');
+    DROPFILES header{};
+    header.pFiles = static_cast<DWORD>(sizeof(header));
+    header.fWide = TRUE;
+    QByteArray bytes(reinterpret_cast<const char *>(&header), sizeof(header));
+    bytes.append(reinterpret_cast<const char *>(fileNames.utf16()), fileNames.size() * sizeof(char16_t));
+
+    auto *mime = new QMimeData;
+    mime->setData(FileDropMime, bytes);
+    setPreferredDropEffect(*mime, DropEffectCopy);
+    return mime;
+#else
+    return makeFileMimeData(paths, DropEffectCopy);
+#endif
 }
 
 bool readMimeData(const QMimeData *mime, QStringList *paths, bool *cut)
