@@ -42,6 +42,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
+#include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
@@ -249,6 +250,39 @@ const int IsFolderRole = Qt::UserRole + 1;
 const int IsImageRole = Qt::UserRole + 2;
 const int ThumbnailLoadedRole = Qt::UserRole + 3;
 const int FileSizeRole = Qt::UserRole + 4;
+
+QStringList selectedGridPaths(const QListWidget &grid)
+{
+    // Keep the paths in grid order and skip items hidden by a filter.
+    QStringList paths;
+    for (int row = 0; row < grid.count(); ++row) {
+        const QListWidgetItem *item = grid.item(row);
+        if (!item->isHidden() && item->isSelected()) {
+            paths.append(item->data(FilePathRole).toString());
+        }
+    }
+    return paths;
+}
+
+class FileGrid final : public QListWidget
+{
+public:
+    using QListWidget::QListWidget;
+
+protected:
+    void startDrag(Qt::DropActions) override
+    {
+        const QStringList paths = selectedGridPaths(*this);
+        if (paths.isEmpty()) {
+            return;
+        }
+
+        auto *drag = new QDrag(this);
+        drag->setMimeData(FileOps::makeMimeData(paths, false));
+        drag->exec(Qt::CopyAction, Qt::CopyAction);
+    }
+};
+
 // Thumbnails are made at one of two resolutions: 128 px (the classic size; its cache stays valid)
 // or 256 px when the grid shows them bigger than 128. The grid scales them to the chosen size.
 constexpr int SmallThumbnailResolution = 128;
@@ -1522,7 +1556,7 @@ void MainWindow::createCentralLayout()
 
     m_contentStack = new QStackedWidget(rightPanel);
 
-    m_fileGrid = new QListWidget(m_contentStack);
+    m_fileGrid = new FileGrid(m_contentStack);
     m_fileGrid->setViewMode(QListView::IconMode);
     m_fileGrid->setResizeMode(QListView::Adjust);
     m_fileGrid->setMovement(QListView::Static);
@@ -2763,6 +2797,10 @@ void MainWindow::openPath(const QString &path)
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
+    if (event->source() == m_fileGrid) {
+        event->ignore();
+        return;
+    }
     if (event->mimeData()->hasUrls()) {
         for (const QUrl &url : event->mimeData()->urls()) {
             if (url.isLocalFile()) {
@@ -3547,15 +3585,7 @@ bool MainWindow::handleGridSelectionEvent(QObject *watched, QEvent *event)
 
 QStringList MainWindow::selectedPaths() const
 {
-    // In grid order, not in the order they were clicked.
-    QStringList paths;
-    for (int row = 0; row < m_fileGrid->count(); ++row) {
-        const QListWidgetItem *item = m_fileGrid->item(row);
-        if (!item->isHidden() && item->isSelected()) {
-            paths.append(item->data(FilePathRole).toString());
-        }
-    }
-    return paths;
+    return selectedGridPaths(*m_fileGrid);
 }
 
 void MainWindow::copySelectedFiles(bool cut)
@@ -4183,6 +4213,8 @@ void MainWindow::applyGridView()
     m_fileGrid->setResizeMode(QListView::Adjust);
     m_fileGrid->setUniformItemSizes(true);
     m_fileGrid->setSelectionRectVisible(true); // ListMode turns the box off by default
+    // Static movement disables dragging, so enable outbound drags after setting the view mode.
+    m_fileGrid->setDragDropMode(QAbstractItemView::DragOnly);
     m_fileGrid->doItemsLayout();
     m_fileGrid->viewport()->update();
     m_detailsHeader->setOffset(m_fileGrid->horizontalScrollBar()->value() - m_fileGrid->frameWidth());
